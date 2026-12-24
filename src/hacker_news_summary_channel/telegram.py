@@ -9,6 +9,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from .http_limits import ERROR_DETAIL_BYTES, ResponseTooLarge, read_bounded
+
 LOGGER = logging.getLogger(__name__)
 
 POST_MAX_RETRIES = 3
@@ -79,14 +81,15 @@ class TelegramClient:
             request = Request(f"{self.base_url}/{method}", data=data, method="POST")
             try:
                 with urlopen(request, timeout=self.timeout_seconds) as response:
-                    return json.loads(response.read().decode("utf-8"))
+                    return json.loads(read_bounded(response).decode("utf-8"))
+            except ResponseTooLarge as error:
+                raise RuntimeError("Telegram response exceeds size limit") from error
             except HTTPError as error:
-                detail = error.read().decode("utf-8", errors="replace")
-                LOGGER.warning("Telegram request failed with HTTP %s: %s", error.code, detail)
+                with error:
+                    detail = error.read(ERROR_DETAIL_BYTES).decode("utf-8", errors="replace")
+                LOGGER.warning("Telegram request failed with HTTP %s", error.code)
                 if attempt >= POST_MAX_RETRIES or error.code not in RETRYABLE_STATUS_CODES:
-                    raise RuntimeError(
-                        f"Telegram request failed with HTTP {error.code}"
-                    ) from error
+                    raise RuntimeError(f"Telegram request failed with HTTP {error.code}") from error
                 delay = _retry_after_seconds(detail) or RETRY_DELAY_SECONDS * attempt
                 LOGGER.warning(
                     "Retrying Telegram %s after HTTP %s on attempt %s/%s in %ss",

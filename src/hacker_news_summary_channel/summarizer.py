@@ -7,6 +7,7 @@ import time
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from .http_limits import ERROR_DETAIL_BYTES, ResponseTooLarge, read_bounded
 from .models import GeminiResponse, GeminiUsage
 
 LOGGER = logging.getLogger(__name__)
@@ -147,7 +148,7 @@ class GeminiClient:
         for attempt in range(1, self.max_retries + 2):
             try:
                 with urlopen(request, timeout=self.timeout_seconds) as response:
-                    body = json.loads(response.read().decode("utf-8"))
+                    body = json.loads(read_bounded(response).decode("utf-8"))
                 usage = _extract_usage(body.get("usageMetadata") or {})
                 response_id = body.get("responseId")
                 return GeminiResponse(
@@ -159,9 +160,12 @@ class GeminiClient:
                     usage=usage,
                     response_id=response_id,
                 )
+            except ResponseTooLarge as error:
+                raise GeminiError("Gemini response exceeds size limit") from error
             except HTTPError as error:
-                detail = error.read().decode("utf-8", errors="replace")
-                LOGGER.warning("Gemini request failed with HTTP %s: %s", error.code, detail)
+                with error:
+                    detail = error.read(ERROR_DETAIL_BYTES).decode("utf-8", errors="replace")
+                LOGGER.warning("Gemini request failed with HTTP %s", error.code)
                 classified = _classify_http_error(error.code, detail)
                 if attempt > self.max_retries or not _should_retry_http_error(
                     error.code, classified

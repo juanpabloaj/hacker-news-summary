@@ -43,6 +43,8 @@ GEMINI_TIMEOUT_SECONDS=60
 GEMINI_MAX_RETRIES=4
 GEMINI_RETRY_DELAY_SECONDS=4
 GEMINI_TRANSIENT_FAILURE_LIMIT_PER_CYCLE=3
+ARTICLE_MAX_DOWNLOAD_BYTES=1048576
+MEMORY_DIAGNOSTICS_ENABLED=false
 ARTICLE_MAX_CHARS=20000
 COMMENTS_MAX_CHARS=24000
 ARTICLE_SUMMARY_MAX_CHARS=1400
@@ -85,6 +87,28 @@ candidate `finishReason` metadata. Policy, safety, recitation, blocklist, prohib
 language, and sensitive-PII reasons are terminal after the URL-context fallback also fails. The
 post is then skipped without repeating the same requests in later cycles. Diagnostic metadata is
 stored without prompts or generated content.
+
+### Memory limits
+
+`ARTICLE_MAX_DOWNLOAD_BYTES` sets the maximum article body accepted for local extraction
+(default 1 MiB, positive integer). `ARTICLE_MAX_CHARS` separately limits the normalized text
+passed to Gemini. A declared oversized response is rejected before reading its body. For
+unknown lengths, the reader checks at most one extra byte to detect overflow. Oversized
+articles are never summarized from a partial download.
+
+Local extraction accepts HTML, XHTML, Markdown and plain text. PDFs, missing or unsupported
+media types, detected binary data, compressed responses and invalid encodings follow the
+existing Gemini URL-context path. URL retrieval can fail or consume Gemini quota. If no
+summary is available, publication is deferred as usual. HN, Gemini and Telegram success
+responses have an independent 2 MiB limit. HTTP error details are limited to 64 KiB.
+
+Comment traversal keeps only the text prefix needed for the prompt. It still visits the
+whole thread to preserve the nonempty comment count in the cache key.
+
+Set `MEMORY_DIAGNOSTICS_ENABLED=true` with `LOG_LEVEL=INFO` to log stage timings, HN IDs
+and article sizes. Linux also reports process RSS, peak RSS and swap in KiB from
+`/proc/self/status`. The peak is cumulative across a cycle. Disable diagnostics after
+investigating to reduce log volume.
 
 ## Telegram Output
 
@@ -164,6 +188,15 @@ The process runs one cycle and exits.
 - Use `uv` for dependency management and execution.
 - Format Python code with `uv run ruff format .`.
 - Run tests with `uv run python -m pytest`.
+
+### Offline memory benchmark
+
+Run `uv run python benchmarks/memory.py` on Linux or macOS. Each workload runs in a fresh
+process using synthetic data. The output reports peak RSS, elapsed seconds, response bytes
+read and the normalized text digest or URL fallback decision. It does not call Gemini.
+Use `--case pdf-32` for just the PDF case or `--source /path/to/other/checkout/src` to
+compare a previous revision. Run older versions on a development machine with sufficient
+RAM. The unbounded binary case can exceed 1 GiB.
 
 ## Appendix
 

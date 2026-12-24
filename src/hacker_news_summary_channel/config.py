@@ -6,6 +6,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
+DEFAULT_ARTICLE_BYTES = 1024 * 1024
+
+
 def _get_env_int(name: str, default: int) -> int:
     raw_value = os.getenv(name)
     if raw_value is None or raw_value.strip() == "":
@@ -57,6 +60,9 @@ class Config:
     telegram_bot_token: str | None = None
     telegram_channel_id: str | None = None
 
+    article_max_download_bytes: int = DEFAULT_ARTICLE_BYTES
+    memory_diagnostics_enabled: bool = False
+
     @classmethod
     def from_env(cls) -> "Config":
         _load_dotenv()
@@ -78,6 +84,10 @@ class Config:
             gemini_transient_failure_limit_per_cycle=_get_env_int(
                 "GEMINI_TRANSIENT_FAILURE_LIMIT_PER_CYCLE", 3
             ),
+            article_max_download_bytes=_get_env_int(
+                "ARTICLE_MAX_DOWNLOAD_BYTES", DEFAULT_ARTICLE_BYTES
+            ),
+            memory_diagnostics_enabled=_get_env_bool("MEMORY_DIAGNOSTICS_ENABLED", False),
             article_max_chars=_get_env_int("ARTICLE_MAX_CHARS", 20000),
             comments_max_chars=_get_env_int("COMMENTS_MAX_CHARS", 24000),
             article_summary_max_chars=_get_env_int("ARTICLE_SUMMARY_MAX_CHARS", 1400),
@@ -114,6 +124,8 @@ class Config:
             "  gemini_transient_failure_limit_per_cycle: %s",
             self.gemini_transient_failure_limit_per_cycle,
         )
+        logger.info("  article_max_download_bytes: %s", self.article_max_download_bytes)
+        logger.info("  memory_diagnostics_enabled: %s", self.memory_diagnostics_enabled)
         logger.info("  article_max_chars: %s", self.article_max_chars)
         logger.info("  comments_max_chars: %s", self.comments_max_chars)
         logger.info("  article_summary_max_chars: %s", self.article_summary_max_chars)
@@ -123,6 +135,8 @@ class Config:
         logger.info("  telegram_channel_id: %s", _secret_status(self.telegram_channel_id))
 
     def validate(self) -> None:
+        if self.article_max_download_bytes <= 0:
+            raise ValueError("ARTICLE_MAX_DOWNLOAD_BYTES must be positive")
         missing = []
         if not self.gemini_api_key:
             missing.append("GEMINI_API_KEY")

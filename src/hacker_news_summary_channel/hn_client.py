@@ -11,6 +11,7 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from .http_limits import ResponseTooLarge, read_bounded
 from .content_fetcher import get_domain, normalize_text
 from .models import FrontPagePost
 
@@ -26,7 +27,7 @@ RETRY_DELAY_SECONDS = 1.0
 def fetch_front_page_posts(timeout_seconds: int) -> list[FrontPagePost]:
     try:
         html = _fetch_text(HN_FRONT_PAGE_URL, timeout_seconds)
-    except (HTTPError, URLError, TimeoutError, ConnectionResetError):
+    except (HTTPError, URLError, TimeoutError, ConnectionResetError, ResponseTooLarge):
         LOGGER.exception("Failed to fetch Hacker News front page after retries.")
         return []
     entries = _parse_front_page_entries(html)
@@ -57,7 +58,7 @@ def fetch_item(item_id: int, timeout_seconds: int) -> dict[str, Any] | None:
     url = HN_ITEM_API_URL.format(item_id=item_id)
     try:
         raw_json = _fetch_text(url, timeout_seconds)
-    except (HTTPError, URLError, TimeoutError, ConnectionResetError):
+    except (HTTPError, URLError, TimeoutError, ConnectionResetError, ResponseTooLarge):
         LOGGER.warning("Failed to fetch Hacker News item %s after retries.", item_id)
         return None
     return json.loads(raw_json)
@@ -67,27 +68,37 @@ def fetch_comments_text(item_id: int, timeout_seconds: int, max_chars: int) -> t
     item = fetch_item(item_id, timeout_seconds)
     if not item:
         return "", "empty"
-    comments: list[str] = []
-    for child_id in item.get("kids", []):
-        _collect_comment_text(child_id, timeout_seconds, comments)
-    joined = "\n".join(comments)
-    normalized = normalize_text(joined)[:max_chars]
+    # Keep depth-first order and count every nonempty comment for the cache key,
+    # but retain only the normalized prefix that can reach Gemini.
+    pending = list(reversed(item.get("kids", [])))
+    parts: list[str] = []
+    count = 0
+    remaining = max_chars
+    while pending:
+        child = fetch_item(pending.pop(), timeout_seconds)
+        if not child or child.get("deleted") or child.get("dead"):
+            continue
+        pending.extend(reversed(child.get("kids", [])))
+        if not child.get("text"):
+            continue
+        plain = normalize_text(_html_to_plain(child["text"]))
+        if not plain:
+            continue
+        count += 1
+        if remaining <= 0:
+            continue
+        # The former final normalization unescaped entities once more.
+        piece = normalize_text(plain)
+        if not piece:
+            continue
+        if parts:
+            remaining -= 1  # Space between normalized comments.
+        part = piece[:remaining]
+        parts.append(part)
+        remaining -= len(part)
+    normalized = " ".join(parts)
     digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
-    tree_signature = f"{item_id}:{len(comments)}:{digest}"
-    return normalized, tree_signature
-
-
-def _collect_comment_text(item_id: int, timeout_seconds: int, comments: list[str]) -> None:
-    item = fetch_item(item_id, timeout_seconds)
-    if not item or item.get("deleted") or item.get("dead"):
-        return
-    text = item.get("text")
-    if text:
-        plain_text = normalize_text(_html_to_plain(text))
-        if plain_text:
-            comments.append(plain_text)
-    for child_id in item.get("kids", []):
-        _collect_comment_text(child_id, timeout_seconds, comments)
+    return normalized, f"{item_id}:{count}:{digest}"
 
 
 def _fetch_text(url: str, timeout_seconds: int) -> str:
@@ -96,8 +107,9 @@ def _fetch_text(url: str, timeout_seconds: int) -> str:
         try:
             with urlopen(request, timeout=timeout_seconds) as response:
                 charset = response.headers.get_content_charset() or "utf-8"
-                return response.read().decode(charset, errors="replace")
+                return read_bounded(response).decode(charset, errors="replace")
         except HTTPError as error:
+            error.close()
             if attempt >= FETCH_MAX_RETRIES or not _should_retry_http_error(error):
                 raise
             LOGGER.warning(
