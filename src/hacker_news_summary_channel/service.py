@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 from .config import Config
 from .content_fetcher import fetch_article_or_text
+from .diagnostics import measure
 from .formatting import (
     ARTICLE_FALLBACK_SUMMARY,
     COMMENTS_FALLBACK_SUMMARY,
@@ -69,6 +70,10 @@ class PollingService:
         self.gemini_consecutive_transient_failures = 0
 
     def run_cycle(self) -> None:
+        with measure(self.config.memory_diagnostics_enabled, "cycle"):
+            self._run_cycle()
+
+    def _run_cycle(self) -> None:
         self.storage.initialize()
         self.gemini_daily_quota_exhausted = False
         self.gemini_temporarily_unavailable = False
@@ -78,7 +83,8 @@ class PollingService:
         gemini_calls_before = self.storage.get_gemini_call_count()
         gemini_failures_before = self.storage.get_gemini_failure_count()
         LOGGER.info("Gemini usage before cycle: %s", _format_usage_log(usage_before))
-        posts = fetch_front_page_posts(self.config.request_timeout_seconds)
+        with measure(self.config.memory_diagnostics_enabled, "frontpage"):
+            posts = fetch_front_page_posts(self.config.request_timeout_seconds)
         stats.frontpage_posts_seen = len(posts)
         active_ids = {post.hn_id for post in posts}
         self.storage.mark_missing_posts_inactive(active_ids)
@@ -88,13 +94,15 @@ class PollingService:
                 continue
             stats.qualifying_posts += 1
             try:
-                self._process_post(post, stats)
+                with measure(self.config.memory_diagnostics_enabled, "post", post.hn_id):
+                    self._process_post(post, stats)
             except Exception:
                 stats.failures += 1
                 LOGGER.exception("Post processing failed for hn_id=%s", post.hn_id)
-        usage_after = self.storage.get_gemini_usage_totals()
-        gemini_calls_after = self.storage.get_gemini_call_count()
-        gemini_failures_after = self.storage.get_gemini_failure_count()
+        with measure(self.config.memory_diagnostics_enabled, "totals"):
+            usage_after = self.storage.get_gemini_usage_totals()
+            gemini_calls_after = self.storage.get_gemini_call_count()
+            gemini_failures_after = self.storage.get_gemini_failure_count()
         stats.gemini_calls = gemini_calls_after - gemini_calls_before
         stats.failures += gemini_failures_after - gemini_failures_before
         LOGGER.info("Gemini usage after cycle: %s", _format_usage_log(usage_after))
@@ -247,6 +255,9 @@ class PollingService:
             fallback_text=post.text,
             timeout_seconds=self.config.request_timeout_seconds,
             max_chars=self.config.article_max_chars,
+            max_bytes=self.config.article_max_download_bytes,
+            diagnostics=self.config.memory_diagnostics_enabled,
+            hn_id=post.hn_id,
         )
         self.storage.store_article_fetch(
             post.hn_id,
@@ -275,12 +286,13 @@ class PollingService:
                 content_hash=fetch_result.content_hash,
             )
         try:
-            response = self.gemini_client.summarize_article(
-                post.title,
-                fetch_result.source_url,
-                fetch_result.content,
-                max_chars=self.config.article_summary_max_chars,
-            )
+            with measure(self.config.memory_diagnostics_enabled, "gemini_article", post.hn_id):
+                response = self.gemini_client.summarize_article(
+                    post.title,
+                    fetch_result.source_url,
+                    fetch_result.content,
+                    max_chars=self.config.article_summary_max_chars,
+                )
             self.storage.store_gemini_call(
                 hn_id=post.hn_id,
                 operation="article_summary",
@@ -374,11 +386,12 @@ class PollingService:
                 content_hash=None,
             )
         try:
-            response = self.gemini_client.summarize_article_from_url(
-                post.title,
-                post.url,
-                max_chars=self.config.article_summary_max_chars,
-            )
+            with measure(self.config.memory_diagnostics_enabled, "gemini_url", post.hn_id):
+                response = self.gemini_client.summarize_article_from_url(
+                    post.title,
+                    post.url,
+                    max_chars=self.config.article_summary_max_chars,
+                )
             self.storage.store_gemini_call(
                 hn_id=post.hn_id,
                 operation="article_url_context_fallback",
@@ -465,11 +478,12 @@ class PollingService:
             )
 
     def _generate_comments_summary(self, post: FrontPagePost) -> CommentsSummaryResult:
-        comments_text, tree_hash = fetch_comments_text(
-            item_id=post.hn_id,
-            timeout_seconds=self.config.request_timeout_seconds,
-            max_chars=self.config.comments_max_chars,
-        )
+        with measure(self.config.memory_diagnostics_enabled, "comments", post.hn_id):
+            comments_text, tree_hash = fetch_comments_text(
+                item_id=post.hn_id,
+                timeout_seconds=self.config.request_timeout_seconds,
+                max_chars=self.config.comments_max_chars,
+            )
         latest = self.storage.get_latest_comment_summary(post.hn_id)
         if comments_text and latest and latest["comment_tree_hash"] == tree_hash:
             LOGGER.info("Reusing cached comments summary for hn_id=%s", post.hn_id)
@@ -491,11 +505,12 @@ class PollingService:
                 used_fallback=True,
             )
         try:
-            response = self.gemini_client.summarize_comments(
-                post.title,
-                comments_text,
-                max_chars=self.config.comments_summary_max_chars,
-            )
+            with measure(self.config.memory_diagnostics_enabled, "gemini_comments", post.hn_id):
+                response = self.gemini_client.summarize_comments(
+                    post.title,
+                    comments_text,
+                    max_chars=self.config.comments_summary_max_chars,
+                )
             self.storage.store_gemini_call(
                 hn_id=post.hn_id,
                 operation="comments_summary",

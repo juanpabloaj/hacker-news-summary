@@ -15,6 +15,10 @@ and this project follows semantic versioning for repository tags.
 
 ### Fixed
 
+- Bounded local article downloads and routed PDFs, other binaries and oversized responses
+  to URL context. Limited retained comment text while preserving the comment cache key.
+- Capped API response reads and added opt-in per-stage memory diagnostics.
+
 - Retried transient Telegram API failures (429/5xx, connection errors) instead of failing the post,
   honoring the `retry_after` hint on rate limits.
 - Classified no-text Gemini responses using prompt-block and candidate-finish metadata.

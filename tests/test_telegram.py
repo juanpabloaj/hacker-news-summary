@@ -19,8 +19,8 @@ class _FakeResponse:
     def __exit__(self, *_args: object) -> None:
         return None
 
-    def read(self) -> bytes:
-        return self.body
+    def read(self, size: int) -> bytes:
+        return self.body[:size]
 
 
 def _client() -> TelegramClient:
@@ -109,6 +109,9 @@ def test_persistent_transient_error_raises_after_max_retries(monkeypatch) -> Non
 
 def test_retry_after_seconds_parsing() -> None:
     assert _retry_after_seconds('{"parameters":{"retry_after":5}}') == 5.0
-    assert _retry_after_seconds('{"parameters":{"retry_after":900}}') == telegram.MAX_RETRY_AFTER_SECONDS
+    assert (
+        _retry_after_seconds('{"parameters":{"retry_after":900}}')
+        == telegram.MAX_RETRY_AFTER_SECONDS
+    )
     assert _retry_after_seconds("not json") is None
     assert _retry_after_seconds('{"ok":false}') is None

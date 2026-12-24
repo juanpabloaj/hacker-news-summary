@@ -69,3 +69,24 @@ def test_config_telegram_expandable_summaries_can_be_disabled(
     clean_env.setenv("TELEGRAM_EXPANDABLE_SUMMARIES", "false")
     config = Config.from_env()
     assert config.telegram_expandable_summaries is False
+
+
+def test_memory_settings(clean_env):
+    clean_env.delenv("ARTICLE_MAX_DOWNLOAD_BYTES", raising=False)
+    clean_env.delenv("MEMORY_DIAGNOSTICS_ENABLED", raising=False)
+    config = Config.from_env()
+    assert config.article_max_download_bytes == 1024 * 1024
+    assert not config.memory_diagnostics_enabled
+    clean_env.setenv("ARTICLE_MAX_DOWNLOAD_BYTES", "5000")
+    clean_env.setenv("MEMORY_DIAGNOSTICS_ENABLED", "yes")
+    config = Config.from_env()
+    config.validate()
+    assert config.article_max_download_bytes == 5000
+    assert config.memory_diagnostics_enabled
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "bad"])
+def test_reject_invalid_download_limit(clean_env, value):
+    clean_env.setenv("ARTICLE_MAX_DOWNLOAD_BYTES", value)
+    with pytest.raises(ValueError):
+        Config.from_env().validate()
